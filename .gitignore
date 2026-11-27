@@ -1,0 +1,4 @@
+venv/
+calendar.db
+token.txt
+__pycache__/

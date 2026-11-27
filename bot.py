@@ -12,7 +12,7 @@ from calendar import monthrange
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonCommands
 from telegram.ext import (Application, CommandHandler, CallbackQueryHandler,
                           MessageHandler, ContextTypes, filters)
 
@@ -340,8 +340,33 @@ HELP = ("🗓 <b>Наш календарь</b>\n\n"
         "🗑 Удалить: открой день, у события кнопка 🗑.")
 
 
+async def ensure_group_menu(update, ctx):
+    """в группах Telegram требует включать меню для конкретного чата"""
+    chat = update.effective_chat
+    if not chat or chat.type not in ("group", "supergroup"):
+        return
+    done = ctx.bot_data.setdefault("menus_done", set())
+    if chat.id in done:
+        return
+    done.add(chat.id)
+    from telegram import BotCommand, BotCommandScopeChat
+    try:
+        await ctx.bot.set_my_commands([
+            BotCommand("calendar", "🗓 открыть календарь"),
+            BotCommand("add", "➕ добавить событие"),
+            BotCommand("help", "❓ помощь и примеры"),
+        ], scope=BotCommandScopeChat(chat_id=chat.id))
+        await ctx.bot.set_chat_menu_button(
+            chat_id=chat.id, menu_button=MenuButtonCommands())
+    except Exception:
+        pass
+
+
+
+
 async def cmd_start(update, ctx):
     save_user(update.effective_user)
+    await ensure_group_menu(update, ctx)
     await update.message.reply_text(HELP, parse_mode="HTML", reply_markup=menu_kb())
 
 
@@ -369,6 +394,7 @@ async def on_button(update, ctx):
     q = update.callback_query
     await q.answer()
     save_user(update.effective_user)
+    await ensure_group_menu(update, ctx)
     data = q.data
     uid = update.effective_user.id
     flow = ctx.user_data.get("flow")
@@ -699,6 +725,7 @@ def parse_fast(text: str):
 
 
 async def on_text(update, ctx):
+    await ensure_group_menu(update, ctx)
     flow = ctx.user_data.get("flow")
     if not flow or flow.get("stage") in (None, "dates") or "stage" not in flow:
         # ---- быстрый ввод текстом ----
@@ -861,11 +888,19 @@ def main():
     # меню-подсказки в поле ввода (кнопка «/» и слева от поля ввода)
     from telegram import BotCommand, BotCommandScopeChat, MenuButtonCommands
     async def setup(app):
-        await app.bot.set_my_commands([
+        from telegram import BotCommandScopeAllPrivateChats, \
+            BotCommandScopeAllGroupChats
+        cmds = [
             BotCommand("calendar", "🗓 открыть календарь"),
             BotCommand("add", "➕ добавить событие"),
             BotCommand("help", "❓ помощь и примеры"),
-        ])
+        ]
+        for scope in (BotCommandScopeAllPrivateChats(),
+                      BotCommandScopeAllGroupChats()):
+            try:
+                await app.bot.set_my_commands(cmds, scope=scope)
+            except Exception:
+                pass
         try:
             await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
         except Exception:

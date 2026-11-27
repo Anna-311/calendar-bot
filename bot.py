@@ -183,13 +183,18 @@ def events_on(d: date, flt="all", user_id=None):
 
 
 def day_marks(y, m, flt="all", user_id=None):
-    """день -> набор типов событий (для меток в сетке)"""
+    """день -> набор типов событий (для меток в сетке).
+    Многодневные дежурства помечаем только в первый день."""
     _, n = monthrange(y, m)
     marks = {}
     for day in range(1, n + 1):
         d = date(y, m, day)
-        evs = events_on(d, flt, user_id)
-        types = {ev["type"] for ev in evs}
+        types = set()
+        for ev in events_on(d, flt, user_id):
+            if ev["type"] in WORK_TYPES and ev["end_date"] and \
+                    d.isoformat() > ev["start_date"]:
+                continue  # не первый день смены — без метки
+            types.add(ev["type"])
         if types:
             marks[day] = types
     return marks
@@ -372,6 +377,10 @@ async def on_button(update, ctx):
 
     if data == "noop":
         return
+    if data == "back":
+        ctx.user_data["flow"] = None
+        await q.edit_message_text("Главное меню 👇", reply_markup=menu_kb())
+        return
     if data == "menu":
         ctx.user_data["flow"] = None
         await q.edit_message_text("Главное меню 👇", reply_markup=menu_kb())
@@ -489,8 +498,9 @@ async def on_button(update, ctx):
 def pick_kb(y, m, flow):
     kb = calendar_kb(y, m, "all", None, mode="pick", selected=flow.get("selected"))
     rows = [list(row) for row in kb.inline_keyboard]
-    rows.append([InlineKeyboardButton("✅ Готово", callback_data="pickdone"),
-                 InlineKeyboardButton("❌ Отмена", callback_data="menu")])
+    rows.append([InlineKeyboardButton("⬅️ Назад", callback_data="back"),
+                 InlineKeyboardButton("✅ Готово", callback_data="pickdone")])
+    rows.append([InlineKeyboardButton("❌ Отмена", callback_data="menu")])
     return InlineKeyboardMarkup(rows)
 
 

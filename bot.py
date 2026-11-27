@@ -16,7 +16,8 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (Application, CommandHandler, CallbackQueryHandler,
                           MessageHandler, ContextTypes, filters)
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calendar.db")
+_DATA_DIR = "/data" if os.path.isdir("/data") else os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(_DATA_DIR, "calendar.db")
 TZ = ZoneInfo("Asia/Novosibirsk")
 
 MONTHS = ["январь", "февраль", "март", "апрель", "май", "июнь",
@@ -426,6 +427,25 @@ async def on_button(update, ctx):
         ctx.user_data["flow"] = None
         await q.edit_message_text("Главное меню 👇", reply_markup=menu_kb())
         return
+    if data.startswith("qt:"):
+        flow = ctx.user_data.get("flow")
+        if not flow or flow.get("stage") != "time":
+            await q.edit_message_text("Главное меню 👇", reply_markup=menu_kb())
+            return
+        v = data.split(":")[1]
+        if v == "none":
+            flow["time"] = None
+        elif v == "type":
+            await q.answer("Напиши время сообщением, например 19:30 🙂")
+            return
+        else:
+            flow["time"] = f"{v}"
+        flow["stage"] = "title"
+        await q.edit_message_text(
+            f"Время: <b>{flow['time'] or 'без времени'}</b>.\n\n"
+            "📝 Теперь название события (например «Консультация у Иванова»):",
+            parse_mode="HTML")
+        return
     if data == "menu":
         ctx.user_data["flow"] = None
         await q.edit_message_text("Главное меню 👇", reply_markup=menu_kb())
@@ -492,8 +512,9 @@ async def on_button(update, ctx):
             ctx.user_data["flow"]["stage"] = "time"
             await q.edit_message_text(
                 f"Дата: <b>{fmt_d_full(prev_date)}</b>.\n\n"
-                "⏰ Введи время в формате 19:30 — или «–», если время не нужно:",
-                parse_mode="HTML")
+                "⏰ Во сколько? Выбери или напиши текстом (например 19:30).\n"
+                "«–» — если время не нужно:",
+                parse_mode="HTML", reply_markup=quick_time_kb())
         else:
             await q.edit_message_text(
                 f"{TYPES[typ]['emoji']} <b>{TYPES[typ]['name']}</b>\n\n"
@@ -540,6 +561,18 @@ async def on_button(update, ctx):
         ctx.user_data["flow"] = None
         await q.edit_message_text("❌ Отменено.", reply_markup=menu_kb())
         return
+
+
+def quick_time_kb():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("9:00", callback_data="qt:09:00"),
+         InlineKeyboardButton("12:00", callback_data="qt:12:00"),
+         InlineKeyboardButton("18:00", callback_data="qt:18:00"),
+         InlineKeyboardButton("19:00", callback_data="qt:19:00")],
+        [InlineKeyboardButton("🕐 другое — напишу текстом", callback_data="qt:type")],
+        [InlineKeyboardButton("✖ без времени", callback_data="qt:none")],
+    ])
+
 
 
 def pick_kb(y, m, flow):
@@ -605,8 +638,9 @@ async def handle_pick(q, ctx, d):
     flow["stage"] = "time"
     await q.edit_message_text(
         f"Дата: <b>{fmt_d_full(d)}</b>.\n\n"
-        "⏰ Введи время в формате 19:30 — или «–», если время не нужно:",
-        parse_mode="HTML")
+        "⏰ Во сколько? Выбери или напиши текстом (например 19:30).\n"
+        "«–» — если время не нужно:",
+        parse_mode="HTML", reply_markup=quick_time_kb())
     return
 
 
@@ -871,6 +905,21 @@ def main():
     app.add_handler(CommandHandler("add", cmd_add))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(CallbackQueryHandler(on_button))
+
+    # меню-подсказки в поле ввода (кнопка «/» и слева от поля ввода)
+    from telegram import BotCommand, BotCommandScopeChat, MenuButtonCommands
+    async def setup(app):
+        await app.bot.set_my_commands([
+            BotCommand("calendar", "🗓 открыть календарь"),
+            BotCommand("add", "➕ добавить событие"),
+            BotCommand("help", "❓ помощь и примеры"),
+        ])
+        try:
+            await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+        except Exception:
+            pass
+    app.post_init = setup
+
     print("Бот запущен. Остановить: Ctrl+C")
     app.run_polling()
 

@@ -266,12 +266,11 @@ def calendar_kb(y, m, flt, user_id, mode="view", selected=None):
             mark = "✔"
         elif types:
             for tm, mk in (("oncall", "🚑"), ("privshift", "🏥"),
-                           ("privappt", "🩺")):
+                           ("privappt", "🩺"), ("shared", "❤️"),
+                           ("personal", "🌸")):
                 if tm in types:
                     mark = mk
                     break
-            else:
-                mark = "•"
         row.append(InlineKeyboardButton(f"{day}{mark}",
                    callback_data=f"{sel}:{y}-{m:02d}-{day:02d}"))
         if len(row) == 7:
@@ -288,14 +287,21 @@ def calendar_kb(y, m, flt, user_id, mode="view", selected=None):
     return InlineKeyboardMarkup(rows)
 
 
-def day_kb(d: date, flt, evs):
+def day_kb(d: date, flt, evs, undo_ev=None):
     rows = []
+    if undo_ev:
+        t = TYPES[undo_ev["type"]]
+        rows.append([InlineKeyboardButton(
+            f"↩️ Вернуть: {t['emoji']} {undo_ev['title'] or t['name']}",
+            callback_data=f"undo:{d.isoformat()}:{flt}")])
     for ev in evs:
         title = ev["title"] or TYPES[ev["type"]]["name"]
         if len(title) > 25:
             title = title[:24] + "…"
+        tm = f" {ev['start_time']}" if ev["start_time"] else ""
         rows.append([InlineKeyboardButton(
-            f"🗑 {title}", callback_data=f"del:{ev['id']}:{d.isoformat()}:{flt}")])
+            f"🗑 {TYPES[ev['type']]['emoji']}{tm} {title}",
+            callback_data=f"del:{ev['id']}:{d.isoformat()}:{flt}")])
     rows.append([InlineKeyboardButton(
         "➕ Добавить на этот день", callback_data=f"addday:{d.isoformat()}")])
     rows.append([InlineKeyboardButton(
@@ -456,8 +462,24 @@ async def on_button(update, ctx):
         return
     if data.startswith("del:"):
         _, eid, dstr, f = (data.split(":") + ["all"])[:4]
+        ev = next((e for e in all_events() if e["id"] == int(eid)), None)
         delete_event(int(eid))
-        await show_day(q, parse_date(dstr), f, uid, header="🗑 Удалено.")
+        ctx.chat_data["last_deleted"] = ev
+        await show_day(q, parse_date(dstr), f, uid, header="🗑 Удалено.",
+                       undo_ev=ev)
+        return
+    if data.startswith("undo:"):
+        _, dstr, f = (data.split(":") + ["all"])[:3]
+        ev = ctx.chat_data.get("last_deleted")
+        if ev:
+            add_event(**{k: ev[k] for k in
+                         ("type", "title", "start_date", "start_time",
+                          "end_date", "end_time", "owner_id", "author")
+                         if ev.get(k) is not None})
+            ctx.chat_data["last_deleted"] = None
+            await show_day(q, parse_date(dstr), f, uid, header="↩️ Вернулось.")
+        else:
+            await show_day(q, parse_date(dstr), f, uid)
         return
 
     # ---- выбор типа события ----
@@ -724,12 +746,48 @@ def parse_fast(text: str):
     return {"type": typ, "dates": dates, "time": tm, "title": title or None}
 
 
+async def fast_remove(update, ctx, p):
+    t = TYPES[p["type"]]
+    lines, removed = [], 0
+    for d in p["dates"]:
+        evs = [ev for ev in all_events()
+               if ev["type"] == p["type"] and ev["start_date"] == d.isoformat()]
+        if not evs and p["title"]:
+            evs = [ev for ev in all_events()
+                   if (ev["title"] or "").lower() == p["title"].lower()
+                   and ev["start_date"] == d.isoformat()]
+        for ev in evs:
+            delete_event(ev["id"])
+            removed += 1
+        label = t["name"] if p["type"] in ("oncall", "privshift") \
+            else (p["title"] or t["name"])
+        lines.append(f"{t['emoji']} {fmt_d(d)} — "
+                     + ("удалено ❌" if evs else "не найдено"))
+    await update.message.reply_text(
+        (f"🗑 Убрала ({removed}):\n" if removed else "Ничего не нашла 🙂\n")
+        + "\n".join(lines))
+
+
 async def on_text(update, ctx):
     await ensure_group_menu(update, ctx)
     flow = ctx.user_data.get("flow")
     if not flow or flow.get("stage") in (None, "dates") or "stage" not in flow:
         # ---- быстрый ввод текстом ----
-        parsed = parse_fast(update.message.text.strip())
+        raw = update.message.text.strip()
+        low = raw.lower()
+        rm_words = ("убрать", "убери", "снять", "сними", "удалить", "удали")
+        if low.split() and low.split()[0] in rm_words:
+            p = parse_fast(" ".join(low.split()[1:]))
+            if p and p["dates"]:
+                await fast_remove(update, ctx, p)
+                return
+            await update.message.reply_text(
+                "Не поняла, что убрать. Например:\n"
+                "• убрать дежурство 5 дек\n"
+                "• убрать частную 3 дек\n"
+                "• убрать личное йога 30 дек")
+            return
+        parsed = parse_fast(raw)
         if parsed:
             await fast_add(update, ctx, parsed)
             return
@@ -836,7 +894,7 @@ async def handle_recurrence(q, ctx, rec):
 
 # --- просмотр дня ---
 
-async def show_day(q, d: date, flt, uid, header=None):
+async def show_day(q, d: date, flt, uid, header=None, undo_ev=None):
     evs = events_on(d, flt, uid)
     parts = [f"🗓 <b>{fmt_d_full(d).capitalize()}</b>", ""]
     if evs:
@@ -849,7 +907,7 @@ async def show_day(q, d: date, flt, uid, header=None):
     if header:
         parts = [header, ""] + parts
     await q.edit_message_text("\n".join(parts), parse_mode="HTML",
-                              reply_markup=day_kb(d, flt, evs))
+                              reply_markup=day_kb(d, flt, evs, undo_ev=undo_ev))
 
 
 async def show_upcoming(q, uid):

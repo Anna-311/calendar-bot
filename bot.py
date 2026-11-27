@@ -324,46 +324,8 @@ def menu_kb():
 # ---------------- сообщение месяца ----------------
 
 def month_message(y, m, flt, user_id=None):
-    """большая текстовая сетка месяца + подпись"""
-    marks = day_marks(y, m, flt, user_id)
-    t = today()
-    first_wd, n = monthrange(y, m)
-    head = " ".join(f"{w[:2]}" for w in WEEKDAYS)
-    lines = [f"🗓 <b>{MONTHS[m - 1].capitalize()} {y}</b> · {FILTER_LABEL[flt]}",
-             "", f"<code>{head}</code>"]
-    num_row, mark_row = ["   "] * first_wd, ["   "] * first_wd
-    for day in range(1, n + 1):
-        d = date(y, m, day)
-        types = marks.get(day, set())
-        mk = ""
-        for tm, mkk in (("oncall", "🚑"), ("privshift", "🏥"), ("privappt", "🩺")):
-            if tm in types:
-                mk = mkk
-                break
-        else:
-            if types:
-                mk = "❤" if "shared" in types else "🌸"
-        if d == t:
-            num = f"[{day:2d}]" if day < 10 else f"[{day}]"
-            num_row.append(num)
-            mark_row.append(f" {mk or '·'} ")
-        else:
-            num_row.append(f" {day:2d} ")
-            mark_row.append(f" {mk or ' '} " if mk else "   ")
-        if len(num_row) == 7:
-            lines.append(f"<code>{' '.join(num_row)}</code>")
-            if any(c.strip() for c in mark_row):
-                lines.append(" " + " ".join(mark_row))
-            num_row, mark_row = [], []
-    if num_row:
-        num_row += ["   "] * (7 - len(num_row))
-        mark_row += ["   "] * (7 - len(mark_row))
-        lines.append(f"<code>{' '.join(num_row)}</code>")
-        if any(c.strip() for c in mark_row):
-            lines.append(" " + " ".join(mark_row))
-    lines.append("")
-    lines.append("Нажми на день ниже 👇")
-    return "\n".join(lines)
+    return (f"🗓 <b>{MONTHS[m - 1].capitalize()} {y}</b> · {FILTER_LABEL[flt]}\n"
+            "Нажми на день, чтобы увидеть события.")
 
 
 # ---------------- хендлеры ----------------

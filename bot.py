@@ -488,10 +488,10 @@ async def on_button(update, ctx):
 
 def pick_kb(y, m, flow):
     kb = calendar_kb(y, m, "all", None, mode="pick", selected=flow.get("selected"))
-    kb.inline_keyboard.append([InlineKeyboardButton(
-        "✅ Готово", callback_data="pickdone"),
-        InlineKeyboardButton("❌ Отмена", callback_data="menu")])
-    return kb
+    rows = [list(row) for row in kb.inline_keyboard]
+    rows.append([InlineKeyboardButton("✅ Готово", callback_data="pickdone"),
+                 InlineKeyboardButton("❌ Отмена", callback_data="menu")])
+    return InlineKeyboardMarkup(rows)
 
 
 async def handle_pick(q, ctx, d):

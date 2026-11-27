@@ -322,9 +322,47 @@ def menu_kb():
 
 # ---------------- сообщение месяца ----------------
 
-def month_message(y, m, flt):
-    return (f"🗓 <b>{MONTHS[m - 1].capitalize()} {y}</b> · {FILTER_LABEL[flt]}\n"
-            "Нажми на день, чтобы увидеть события.")
+def month_message(y, m, flt, user_id=None):
+    """большая текстовая сетка месяца + подпись"""
+    marks = day_marks(y, m, flt, user_id)
+    t = today()
+    first_wd, n = monthrange(y, m)
+    head = " ".join(f"{w[:2]}" for w in WEEKDAYS)
+    lines = [f"🗓 <b>{MONTHS[m - 1].capitalize()} {y}</b> · {FILTER_LABEL[flt]}",
+             "", f"<code>{head}</code>"]
+    num_row, mark_row = ["   "] * first_wd, ["   "] * first_wd
+    for day in range(1, n + 1):
+        d = date(y, m, day)
+        types = marks.get(day, set())
+        mk = ""
+        for tm, mkk in (("oncall", "🚑"), ("privshift", "🏥"), ("privappt", "🩺")):
+            if tm in types:
+                mk = mkk
+                break
+        else:
+            if types:
+                mk = "❤" if "shared" in types else "🌸"
+        if d == t:
+            num = f"[{day:2d}]" if day < 10 else f"[{day}]"
+            num_row.append(num)
+            mark_row.append(f" {mk or '·'} ")
+        else:
+            num_row.append(f" {day:2d} ")
+            mark_row.append(f" {mk or ' '} " if mk else "   ")
+        if len(num_row) == 7:
+            lines.append(f"<code>{' '.join(num_row)}</code>")
+            if any(c.strip() for c in mark_row):
+                lines.append(" " + " ".join(mark_row))
+            num_row, mark_row = [], []
+    if num_row:
+        num_row += ["   "] * (7 - len(num_row))
+        mark_row += ["   "] * (7 - len(mark_row))
+        lines.append(f"<code>{' '.join(num_row)}</code>")
+        if any(c.strip() for c in mark_row):
+            lines.append(" " + " ".join(mark_row))
+    lines.append("")
+    lines.append("Нажми на день ниже 👇")
+    return "\n".join(lines)
 
 
 # ---------------- хендлеры ----------------
@@ -403,13 +441,15 @@ async def on_button(update, ctx):
         return
     if data == "fltr:y" or data.startswith("fltr:"):
         _, y, m, f = data.split(":")
-        await q.edit_message_text(month_message(int(y), int(m), f), parse_mode="HTML",
+        await q.edit_message_text(month_message(int(y), int(m), f, uid),
+                                  parse_mode="HTML",
                                   reply_markup=calendar_kb(int(y), int(m), f, uid))
         return
     if data.startswith("cal:"):
         _, y, m, f = (data.split(":") + ["all"])[:4]
         ctx.user_data["flow"] = None
-        await q.edit_message_text(month_message(int(y), int(m), f), parse_mode="HTML",
+        await q.edit_message_text(month_message(int(y), int(m), f, uid),
+                                  parse_mode="HTML",
                                   reply_markup=calendar_kb(int(y), int(m), f, uid))
         return
     if data.startswith("day:"):
@@ -503,7 +543,14 @@ async def on_button(update, ctx):
 
 
 def pick_kb(y, m, flow):
-    kb = calendar_kb(y, m, "all", None, mode="pick", selected=flow.get("selected"))
+    sel = set(flow.get("selected") or set())
+    # дни, где дежурство этого типа уже стоит — тоже покажем галочкой
+    if flow.get("type") in ("oncall", "privshift"):
+        sel |= {ev["start_date"] for ev in all_events()
+                if ev["type"] == flow["type"]}
+    flow = dict(flow)
+    flow["selected"] = sel
+    kb = calendar_kb(y, m, "all", None, mode="pick", selected=sel)
     rows = [list(row) for row in kb.inline_keyboard]
     rows.append([InlineKeyboardButton("⬅️ Назад", callback_data="back"),
                  InlineKeyboardButton("✅ Готово", callback_data="pickdone")])
@@ -516,29 +563,38 @@ async def handle_pick(q, ctx, d):
     typ = flow["type"]
 
     if typ in ("oncall", "privshift"):
+        existing = [ev for ev in all_events()
+                    if ev["type"] == typ and ev["start_date"] == d.isoformat()]
         if d.isoformat() in flow["selected"]:
             flow["selected"].discard(d.isoformat())
+            for ev in existing:  # повторный тап = снять дежурство
+                delete_event(ev["id"])
+            note = "снято ❌"
         else:
             flow["selected"].add(d.isoformat())
-            author = q.from_user.first_name
-            if typ == "oncall":
-                if is_day_off(d):
-                    add_event(type="oncall", start_date=d.isoformat(),
-                              start_time="8:30",
-                              end_date=(d + timedelta(days=1)).isoformat(),
-                              end_time="8:30", author=author)
+            if not existing:
+                author = q.from_user.first_name
+                if typ == "oncall":
+                    if is_day_off(d):
+                        add_event(type="oncall", start_date=d.isoformat(),
+                                  start_time="8:30",
+                                  end_date=(d + timedelta(days=1)).isoformat(),
+                                  end_time="8:30", author=author)
+                    else:
+                        add_event(type="oncall", start_date=d.isoformat(),
+                                  start_time="16:00",
+                                  end_date=(d + timedelta(days=1)).isoformat(),
+                                  end_time="8:30", author=author)
                 else:
-                    add_event(type="oncall", start_date=d.isoformat(),
-                              start_time="16:00",
+                    add_event(type="privshift", start_date=d.isoformat(),
+                              start_time="18:00",
                               end_date=(d + timedelta(days=1)).isoformat(),
-                              end_time="8:30", author=author)
+                              end_time="8:00", author=author)
+                note = "поставлено ✅"
             else:
-                add_event(type="privshift", start_date=d.isoformat(),
-                          start_time="18:00",
-                          end_date=(d + timedelta(days=1)).isoformat(),
-                          end_time="8:00", author=author)
+                note = "уже стоит"
         await q.edit_message_text(
-            f"{TYPES[typ]['emoji']} <b>{TYPES[typ]['name']}</b>\n"
+            f"{TYPES[typ]['emoji']} <b>{TYPES[typ]['name']}</b> · {fmt_d(d)} — {note}\n"
             f"Выбрано дат: <b>{len(flow['selected'])}</b> — тапай ещё или жми «Готово».",
             parse_mode="HTML",
             reply_markup=pick_kb(d.year, d.month, flow))
@@ -702,6 +758,11 @@ async def fast_add(update, ctx, p):
     t = TYPES[p["type"]]
     made, lines = 0, []
     for d in p["dates"]:
+        if p["type"] in ("oncall", "privshift"):
+            if any(ev["type"] == p["type"] and ev["start_date"] == d.isoformat()
+                   for ev in all_events()):
+                lines.append(f"{t['emoji']} {fmt_d(d)} — уже стоит")
+                continue
         if p["type"] == "oncall":
             if is_day_off(d):
                 add_event(type="oncall", start_date=d.isoformat(),

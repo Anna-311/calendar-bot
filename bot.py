@@ -339,6 +339,13 @@ HELP = ("🗓 <b>Календарь-хирург</b>\n\n"
         f"Легенда:\n{LEGEND}\n\n"
         "Плановая хирургия (будни 8:30–16:00) в сетку не ставится — "
         "она и так каждый день, подпись появляется только внутри дня.\n\n"
+        "⚡ Быстрый ввод — пиши боту прямо текстом:\n"
+        "• дежурство 5, 6, 12 дек\n"
+        "• частная 3 дек\n"
+        "• ужин с родителями 28 дек 19:00\n"
+        "• личное йога 30 дек 10:00\n"
+        "(можно «завтра», «5.12», «5.12.2026»)\n\n"
+        "🗑 Удалить: открой день, у каждого события кнопка 🗑.\n\n"
         "Команды: /calendar — месяц, /add — событие, /help — помощь.")
 
 
@@ -551,10 +558,119 @@ def update_uid(q):
     return q.from_user.id
 
 
+MONTH_WORDS = {
+    "янв": 1, "январь": 1, "января": 1, "фев": 2, "февраль": 2, "февраля": 2,
+    "мар": 3, "март": 3, "марта": 3, "апр": 4, "апрель": 4, "апреля": 4,
+    "май": 5, "мая": 5, "июн": 6, "июнь": 6, "июня": 6, "июл": 7, "июль": 7,
+    "июля": 7, "авг": 8, "август": 8, "августа": 8, "сен": 9, "сентябрь": 9,
+    "сентября": 9, "сент": 9, "окт": 10, "октябрь": 10, "октября": 10,
+    "ноя": 11, "ноябрь": 11, "ноября": 11, "дек": 12, "декабрь": 12, "декабря": 12,
+}
+
+FAST_TYPES = [  # (ключевые слова, тип)
+    (("неотл", "неотложк", "дежурство"), "oncall"),
+    (("частн", "клиник"), "privshift"),
+    (("операци", "приём", "прием", "консультац"), "privappt"),
+    (("личное", "личная", "мое", "моё"), "personal"),
+]
+
+
+def parse_fast(text: str):
+    """Быстрый ввод текстом. Возвращает dict(type, dates, time, title) или None."""
+    words = [w for w in re.split(r"[\s,;]+", text.lower().strip()) if w]
+    if not words:
+        return None
+
+    # тип события: ключевое слово в первых 3 словах
+    # (специфичные ключи проверяем раньше «дежурства»)
+    typ, cut = "shared", 0
+    window = words[:3]
+    for keys, t in FAST_TYPES:
+        if t == "oncall":
+            continue
+        for idx, w in enumerate(window):
+            if any(w.startswith(k) for k in keys):
+                typ, cut = t, idx + 1
+                break
+        if typ != "shared":
+            break
+    if typ == "shared":
+        for idx, w in enumerate(window):
+            if any(w.startswith(k) for k in FAST_TYPES[0][0]):
+                typ, cut = "oncall", idx + 1
+                break
+
+    rest = words[cut:]
+    if not rest:
+        return None
+
+    t = today()
+    # месяц: первое упоминание месяца в остатке
+    cur_month, cur_year = None, t.year
+    for w in rest:
+        if w in MONTH_WORDS:
+            cur_month = MONTH_WORDS[w]
+            break
+
+    dates, tm, title_words = [], None, []
+    for w in rest:
+        if w in MONTH_WORDS:
+            continue
+        if w in ("сегодня",):
+            dates.append(t)
+        elif w == "завтра":
+            dates.append(t + timedelta(days=1))
+        elif w == "послезавтра":
+            dates.append(t + timedelta(days=2))
+        elif re.fullmatch(r"\d{1,2}[.]\d{1,2}([.]\d{2,4})?", w):
+            p = w.split(".")
+            dnum, mm = int(p[0]), int(p[1])
+            yy = cur_year
+            if len(p) == 3:
+                yy = int(p[2])
+                yy = yy + 2000 if yy < 100 else yy
+            if 1 <= dnum <= 31 and 1 <= mm <= 12:
+                d = date(yy, mm, dnum)
+                if d < t - timedelta(days=60):
+                    d = date(yy + 1, mm, dnum)
+                dates.append(d)
+        elif re.fullmatch(r"\d{1,4}", w) and cur_month:
+            dnum = int(w)
+            if 1 <= dnum <= 31:
+                d = date(cur_year, cur_month, dnum)
+                if d < t - timedelta(days=60):
+                    d = date(cur_year + 1, cur_month, dnum)
+                dates.append(d)
+        elif re.fullmatch(r"\d{1,2}[:.]\d{2}", w) and tm is None:
+            h, mnt = map(int, w.replace(".", ":").split(":"))
+            if 0 <= h <= 23 and 0 <= mnt <= 59:
+                tm = f"{h:02d}:{mnt:02d}"
+        else:
+            title_words.append(w)
+
+    if not dates:
+        return None
+    title = " ".join(title_words).strip()
+    if typ in ("oncall", "privshift") and not title:
+        title = None
+    return {"type": typ, "dates": dates, "time": tm, "title": title or None}
+
+
 async def on_text(update, ctx):
     flow = ctx.user_data.get("flow")
     if not flow or flow.get("stage") in (None, "dates") or "stage" not in flow:
-        await update.message.reply_text("Нажми /calendar или /add 🙂")
+        # ---- быстрый ввод текстом ----
+        parsed = parse_fast(update.message.text.strip())
+        if parsed:
+            await fast_add(update, ctx, parsed)
+            return
+        await update.message.reply_text(
+            "Нажми /calendar или /add 🙂\n\n"
+            "Или пиши сразу текстом:\n"
+            "• дежурство 5, 6, 12 дек\n"
+            "• частная 3 дек\n"
+            "• ужин с родителями 28 дек 19:00\n"
+            "• личное йога 30 дек 10:00")
         return
     stage = flow["stage"]
 
@@ -578,6 +694,42 @@ async def on_text(update, ctx):
     flow["stage"] = "title"
     await update.message.reply_text(
         "📝 Теперь название события (например «Консультация у Иванова»):")
+
+
+async def fast_add(update, ctx, p):
+    author = update.effective_user.first_name
+    uid = update.effective_user.id
+    t = TYPES[p["type"]]
+    made, lines = 0, []
+    for d in p["dates"]:
+        if p["type"] == "oncall":
+            if is_day_off(d):
+                add_event(type="oncall", start_date=d.isoformat(),
+                          start_time="8:30",
+                          end_date=(d + timedelta(days=1)).isoformat(),
+                          end_time="8:30", author=author)
+            else:
+                add_event(type="oncall", start_date=d.isoformat(),
+                          start_time="16:00",
+                          end_date=(d + timedelta(days=1)).isoformat(),
+                          end_time="8:30", author=author)
+        elif p["type"] == "privshift":
+            add_event(type="privshift", start_date=d.isoformat(),
+                      start_time="18:00",
+                      end_date=(d + timedelta(days=1)).isoformat(),
+                      end_time="8:00", author=author)
+        else:
+            add_event(type=p["type"], title=p["title"],
+                      start_date=d.isoformat(), start_time=p["time"],
+                      owner_id=uid if p["type"] == "personal" else None,
+                      author=author)
+        made += 1
+        lines.append(f"{t['emoji']} {fmt_d(d)}" +
+                     (f" ⏰{p['time']}" if p["time"] else ""))
+    title_part = f" <b>{e(p['title'])}</b> —" if p["title"] else ""
+    await update.message.reply_text(
+        f"✅ Добавлено ({made}):{title_part}\n" + "\n".join(lines),
+        parse_mode="HTML")
 
 
 async def on_title(update, ctx):
